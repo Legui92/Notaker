@@ -1,0 +1,22 @@
+name: privacy-guard
+# Generic rules of the privacy guard (src/shared/tools/push_guard.py, docs/privacy-guard.md). CI has no private
+# list: private names that are not paths, addresses or credentials are caught only by the pre-push hook.
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: privacy guard (generic rules)
+        run: python3 .github/privacy-guard/push_guard.py ci
