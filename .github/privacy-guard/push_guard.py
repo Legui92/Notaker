@@ -629,16 +629,16 @@ def blobs(shas, cwd):
 #          character of U+0100 to U+05FF (Latin Extended, Greek, Cyrillic, Hebrew), of U+2000 to U+206F (general
 #          punctuation: the zero-width space, joiners, word joiner and bidi marks that visible() drops) or the BOM
 #          U+FEFF. Without the last two an invisible character split a name into strips too short to read, or cut it
-#          so no rule saw it (N9 of PR 325); text in other scripts is not read. A UTF-16 BE strip never starts with
-#          one of the last two: read one byte early, the space before a name («\x20\x00» of U+2000 there) took the high
-#          byte of its first letter and the strip that followed began one letter late (J327-1 of PR 327). A LE strip
-#          read one byte early ends that way instead, so the first letter stays in the next strip. Inside a BE strip
-#          U+2000 to U+2005 (spaces, not marks) are left out too: their low byte is the high byte of a letter this
-#          reads, so a strip read one byte early after other junk (\x01) went on through the spaces the same way
+#          so no rule saw it (N9 of PR 325); text in other scripts is not read. WIDE_RUNS find a strip at any byte, so
+#          one read a byte early can eat the high byte of the first letter of the strip it runs into (J327-1 of PR 327:
+#          a junk byte, spaces and a BE name lost its first letter). WIDE_CHARS reads each alignment on its own (the
+#          bytes from 0 and from 1 decoded whole), where no strip can take a byte of another; WIDE_RUNS stay as they
+#          were as readings of their own, so this one only adds what they miss (J328-1 of PR 328: narrowing the BE
+#          regex instead lost names main found)
 ASCII_RUN = re.compile(rb'(?:[\t\x20-\x7e]|[\xc2-\xf4][\x80-\xbf]{1,3}){4,}')
 WIDE_RUNS = (('utf-16-le', re.compile(rb'(?:[\t\x20-\xff]\x00|[\x00-\xff][\x01-\x05]|[\x00-\x6f]\x20|\xff\xfe){4,}')),
-             ('utf-16-be', re.compile(rb'(?:\x00[\t\x20-\xff]|[\x01-\x05][\x00-\xff])'
-                                      rb'(?:\x00[\t\x20-\xff]|[\x01-\x05][\x00-\xff]|\x20[\x06-\x6f]|\xfe\xff){3,}')))
+             ('utf-16-be', re.compile(rb'(?:\x00[\t\x20-\xff]|[\x01-\x05][\x00-\xff]|\x20[\x00-\x6f]|\xfe\xff){4,}')))
+WIDE_CHARS = re.compile('[\t\x20-\u05ff\u2000-\u206f\ufeff]{4,}')  # the characters WIDE_RUNS take, decoded
 #   sin NUL  ASCII characters each followed by one or more NUL bytes (wide text with uneven padding), NULs dropped
 NUL_PADDED = re.compile(rb'(?:[\t\x20-\x7e]\x00+){3,}[\t\x20-\x7e]?')
 # Strips are joined one per line with a # line between them: no rule matches across two strips (squash keeps #).
@@ -656,6 +656,11 @@ def blob_texts(data):
     for codec, rx in WIDE_RUNS:
         yield codec, RUN_JOIN.join(data[m.start():m.end() - (m.end() - m.start()) % 2].decode(codec, 'replace')
                                    for m in rx.finditer(data))
+    for codec, _ in WIDE_RUNS:
+        for start in (0, 1):
+            chunk = data[start:len(data) - (len(data) - start) % 2]
+            yield '%s desde %d' % (codec, start), RUN_JOIN.join(
+                m.group(0) for m in WIDE_CHARS.finditer(chunk.decode(codec, 'replace')))
 
 
 class Report:
