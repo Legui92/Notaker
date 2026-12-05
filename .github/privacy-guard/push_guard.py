@@ -124,11 +124,17 @@ def norm(text):
 
 
 REGEX_SYNTAX = re.compile(r'\[[^\]\n]*\][?*+]?|\(\?:|[?*+()|\\^$]')
+# Copy of publish_memory.REGEX_GAP (tests/test_push_guard.py compares them): what a regex writes between the words of
+# a name (\s+, .*, \W?, {0,2}). Dropped only in the second squashed form, so «zorba\s+quill» joins (J327-2 of PR 327)
+# while the first form still reads C:\Users\Bob without cutting the B.
+REGEX_GAP = re.compile(r'\\[sSwWdDbB](?:[*+?]|\{\d*,?\d*\})?\??|\.(?:[*+?]|\{\d*,?\d*\})\??|\{\d*,?\d*\}\??')
 
 
-def squash(line):
-    """A line without regex syntax, case, spaces, - and _: a name written as a regex fragment or re-hyphenated."""
-    return re.sub(r'[\s\-_]', '', REGEX_SYNTAX.sub('', visible(line).lower()))
+def squash(line, gaps=False):
+    """A line without regex syntax, case, spaces, - and _: a name written as a regex fragment or re-hyphenated. With
+    gaps, the regex gaps between words (REGEX_GAP) go first, as publish_memory.squash(gaps=True)."""
+    line = visible(line).lower()
+    return re.sub(r'[\s\-_]', '', REGEX_SYNTAX.sub('', REGEX_GAP.sub('', line) if gaps else line))
 
 
 # ---------------- generic rules ----------------
@@ -412,7 +418,9 @@ class Scanner:
                         found.add('private_' + cat)
                         break
         if self.squashed:
-            flat = '#'.join(squash(t) for t in readings)  # '#' keeps two readings from joining into a name
+            # '#' keeps two readings from joining into a name; the gapped form only when a gap is there to drop
+            flat = '#'.join([squash(t) for t in readings] +
+                            [squash(t, gaps=True) for t in readings if REGEX_GAP.search(t)])
             found |= {'private_' + cat for cat, value in self.squashed if value in flat}
         return found
 
@@ -617,11 +625,20 @@ def blobs(shas, cwd):
 # Printable strips of a binary file, as `strings` finds them: 4 or more characters in a row. Only these are scanned,
 # not the random bytes around them, so a binary of some MB costs about as much as its text (judge PR 323 round 2, F6).
 #   text   ASCII, tab and well-formed UTF-8 sequences
-#   wide   UTF-16 LE or BE (with or without BOM, either alignment): an ASCII or Latin-1 character with its NUL, or
-#          a character of U+0100 to U+05FF (Latin Extended, Greek, Cyrillic, Hebrew); text in other scripts is not read
+#   wide   UTF-16 LE or BE (with or without BOM, either alignment): an ASCII or Latin-1 character with its NUL, a
+#          character of U+0100 to U+05FF (Latin Extended, Greek, Cyrillic, Hebrew), of U+2000 to U+206F (general
+#          punctuation: the zero-width space, joiners, word joiner and bidi marks that visible() drops) or the BOM
+#          U+FEFF. Without the last two an invisible character split a name into strips too short to read, or cut it
+#          so no rule saw it (N9 of PR 325); text in other scripts is not read. WIDE_RUNS find a strip at any byte, so
+#          one read a byte early can eat the high byte of the first letter of the strip it runs into (J327-1 of PR 327:
+#          a junk byte, spaces and a BE name lost its first letter). WIDE_CHARS reads each alignment on its own (the
+#          bytes from 0 and from 1 decoded whole), where no strip can take a byte of another; WIDE_RUNS stay as they
+#          were as readings of their own, so this one only adds what they miss (J328-1 of PR 328: narrowing the BE
+#          regex instead lost names main found)
 ASCII_RUN = re.compile(rb'(?:[\t\x20-\x7e]|[\xc2-\xf4][\x80-\xbf]{1,3}){4,}')
-WIDE_RUNS = (('utf-16-le', re.compile(rb'(?:[\t\x20-\xff]\x00|[\x00-\xff][\x01-\x05]){4,}')),
-             ('utf-16-be', re.compile(rb'(?:\x00[\t\x20-\xff]|[\x01-\x05][\x00-\xff]){4,}')))
+WIDE_RUNS = (('utf-16-le', re.compile(rb'(?:[\t\x20-\xff]\x00|[\x00-\xff][\x01-\x05]|[\x00-\x6f]\x20|\xff\xfe){4,}')),
+             ('utf-16-be', re.compile(rb'(?:\x00[\t\x20-\xff]|[\x01-\x05][\x00-\xff]|\x20[\x00-\x6f]|\xfe\xff){4,}')))
+WIDE_CHARS = re.compile('[\t\x20-\u05ff\u2000-\u206f\ufeff]{4,}')  # the characters WIDE_RUNS take, decoded
 #   sin NUL  ASCII characters each followed by one or more NUL bytes (wide text with uneven padding), NULs dropped
 NUL_PADDED = re.compile(rb'(?:[\t\x20-\x7e]\x00+){3,}[\t\x20-\x7e]?')
 # Strips are joined one per line with a # line between them: no rule matches across two strips (squash keeps #).
@@ -639,6 +656,11 @@ def blob_texts(data):
     for codec, rx in WIDE_RUNS:
         yield codec, RUN_JOIN.join(data[m.start():m.end() - (m.end() - m.start()) % 2].decode(codec, 'replace')
                                    for m in rx.finditer(data))
+    for codec, _ in WIDE_RUNS:
+        for start in (0, 1):
+            chunk = data[start:len(data) - (len(data) - start) % 2]
+            yield '%s desde %d' % (codec, start), RUN_JOIN.join(
+                m.group(0) for m in WIDE_CHARS.finditer(chunk.decode(codec, 'replace')))
 
 
 class Report:
@@ -853,6 +875,10 @@ def ci(event_path=None, cwd=None):
         else:
             rev = [after, '--not', 'refs/remotes/origin/' + default]
         tip = after
+        # A pushed annotated tag: `after` is the tag object, whose message reaches the remote with it, as pre_push
+        # reads it (J325-1 of PR 325). Its commits are scanned through rev, which git peels.
+        if not ZERO.fullmatch(after) and object_types([after], cwd)[after] == 'tag':
+            texts.append(('mensaje de etiqueta', decode(git('cat-file', 'tag', after, cwd=cwd)).partition('\n\n')[2]))
     else:
         raise GuardError('evento no soportado: %s' % name)
     allow = allow_at(tip + '^{commit}', cwd) if rev else Allow()
@@ -873,6 +899,7 @@ on:
     branches: ['**']
     tags: ['**']
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_call:
 permissions:
   contents: read
