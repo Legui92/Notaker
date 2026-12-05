@@ -126,7 +126,7 @@ def norm(text):
 REGEX_SYNTAX = re.compile(r'\[[^\]\n]*\][?*+]?|\(\?:|[?*+()|\\^$]')
 # Copy of publish_memory.REGEX_GAP (tests/test_push_guard.py compares them): what a regex writes between the words of
 # a name (\s+, .*, \W?, {0,2}). Dropped only in the second squashed form, so «zorba\s+quill» joins (J327-2 of PR 327)
-# while the first form still reads C:\Users\Bob without cutting the B.
+# while the first form still reads C:\Users\default\Backup without cutting the B.
 REGEX_GAP = re.compile(r'\\[sSwWdDbB](?:[*+?]|\{\d*,?\d*\})?\??|\.(?:[*+?]|\{\d*,?\d*\})\??|\{\d*,?\d*\}\??')
 
 
